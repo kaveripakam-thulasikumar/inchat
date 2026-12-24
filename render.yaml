@@ -2,7 +2,7 @@ services:
   - type: web
     name: instachat
     runtime: node
-    plan: starter
+    plan: free
     buildCommand: npm ci && npm run build
     startCommand: npm start
     healthCheckPath: /api/health
@@ -11,9 +11,3 @@ services:
         value: production
       - key: PORT
         value: 3000
-      - key: INSTACHAT_DATA_DIR
-        value: /data
-    disk:
-      name: instachat-data
-      mountPath: /data
-      sizeGB: 1
