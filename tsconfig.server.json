@@ -7,5 +7,5 @@
     "outDir": "build",
     "rootDir": "."
   },
-  "include": ["server/**/*.ts", "src/types.ts"]
+  "include": ["server/**/*.ts", "src/types.ts", "src/security.ts"]
 }

@@ -1,8 +1,8 @@
 import type { BootstrapData, CallLog, Comment, DM, Post, Story, User } from '../types';
 import { loadSession } from './utils';
 
-async function request<T>(path: string, method = 'GET', body?: Record<string, unknown>): Promise<T> {
-  const session = loadSession();
+async function request<T>(path: string, method = 'GET', body?: Record<string, unknown>, useSession = true): Promise<T> {
+  const session = useSession ? loadSession() : null;
   const payload = method === 'GET'
     ? undefined
     : JSON.stringify(session ? { ...body, id: session.id, username: session.username } : body);
@@ -17,8 +17,16 @@ async function request<T>(path: string, method = 'GET', body?: Record<string, un
 
 export const api = {
   bootstrap: () => request<BootstrapData>('/bootstrap'),
-  register: (username: string, id: string, avatar: string, color: string) =>
-    request<{ user: User }>('/users', 'POST', { username, id, avatar, color }),
+  signup: (username: string, password: string, avatar: string, color: string, securityAnswers: string[]) =>
+    request<{ user: User }>('/auth/signup', 'POST', { username, password, avatar, color, securityAnswers }, false),
+  login: (username: string, password: string) =>
+    request<{ user: User; id: string }>('/auth/login', 'POST', { username, password }, false),
+  securityQuestions: (username: string) =>
+    request<{ questions: string[] }>(`/auth/questions?username=${encodeURIComponent(username)}`, 'GET', undefined, false),
+  recover: (username: string, answers: string[], password: string) =>
+    request<{ user: User; id: string }>('/auth/recover', 'POST', { username, answers, password }, false),
+  setPassword: (password: string) =>
+    request<{ user: User; id: string }>('/auth/password', 'POST', { password }),
   updateProfile: (username: string, body: { bio?: string; avatar?: string; color?: string }) =>
     request<{ user: User }>(`/users/${encodeURIComponent(username)}`, 'PATCH', body),
   createPost: (image: string, caption: string) => request<{ post: Post }>('/posts', 'POST', { image, caption }),

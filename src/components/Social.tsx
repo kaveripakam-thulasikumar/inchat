@@ -1,4 +1,5 @@
-import { Heart, MessageCircle, MessageSquare } from 'lucide-react';
+import { useState, type FormEvent } from 'react';
+import { Heart, LockKeyhole, MessageCircle, MessageSquare } from 'lucide-react';
 import { api } from '../lib/api';
 import { startCall } from '../lib/call';
 import { timeAgo } from '../lib/utils';
@@ -88,11 +89,28 @@ export function Profile() {
   const setView = useChatStore(s => s.setView);
   const selectPeer = useChatStore(s => s.selectPeer);
   const openModal = useChatStore(s => s.openModal);
+  const setSession = useChatStore(s => s.setSession);
   const toast = useChatStore(s => s.toast);
+  const [newPassword, setNewPassword] = useState('');
+  const [savingPassword, setSavingPassword] = useState(false);
 
   const u = users.find(x => x.username === target);
   if (!u) return <div className="py-20 text-center ig-muted">User not found</div>;
   const own = u.username === session.username;
+
+  async function savePassword(e: FormEvent) {
+    e.preventDefault();
+    if (savingPassword) return;
+    setSavingPassword(true);
+    try {
+      const { user, id } = await api.setPassword(newPassword);
+      setSession({ ...session, id });
+      useChatStore.setState(s => ({ users: s.users.map(x => x.username === user.username ? user : x) }));
+      setNewPassword('');
+      toast('Password saved', 'success');
+    } catch (err: any) { toast(err.message, 'error'); }
+    finally { setSavingPassword(false); }
+  }
   const myPosts = posts.filter(p => p.author === u.username);
   const followers = Object.keys(follows).filter(f => (follows[f] || []).includes(u.username));
   const following = follows[u.username] || [];
@@ -111,6 +129,14 @@ export function Profile() {
         <h2 className="text-xl font-bold">{u.username}</h2>
         <span className="text-xs ig-muted">{online.includes(u.username) ? '🟢 Online now' : 'Offline'}</span>
       </div>
+      {own && u.hasPassword === false && (
+        <form onSubmit={savePassword} className="mx-5 mt-4 p-4 rounded-xl border ig-border ig-subtle flex flex-wrap items-center gap-2">
+          <LockKeyhole size={18} className="text-[#0095f6] shrink-0" />
+          <span className="text-xs font-semibold flex-1 min-w-[140px]">Secure your account with a password</span>
+          <input type="password" value={newPassword} onChange={e => setNewPassword(e.target.value)} placeholder="New password (6+ chars)" minLength={6} maxLength={72} className="ig-input !py-1.5 text-xs flex-1 min-w-[140px]" />
+          <button type="submit" disabled={newPassword.length < 6 || savingPassword} className="ig-btn ig-btn-primary !py-1.5 text-xs">Save</button>
+        </form>
+      )}
       <div className="flex flex-wrap items-center gap-6 px-6 py-7">
         <Avatar user={u} size={92} online={online.includes(u.username)} />
         <div className="flex-1 min-w-[180px]">

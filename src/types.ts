@@ -6,6 +6,8 @@ export interface User {
   bio: string;
   createdAt: number;
   lastSeen: number;
+  hasPassword?: boolean;
+  hasSecurity?: boolean;
 }
 
 export interface Comment {

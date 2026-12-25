@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { User, Post, Story, Comment, Message, DM, CallLog } from '../src/types.js';
+import { SECURITY_QUESTIONS, normalizeSecurityAnswer } from '../src/security.js';
 
 const DATA_DIR = path.resolve(process.env.INSTACHAT_DATA_DIR || path.join(process.cwd(), 'data'));
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -12,7 +13,8 @@ db.exec(`
   PRAGMA journal_mode = WAL;
   CREATE TABLE IF NOT EXISTS users (
     username TEXT PRIMARY KEY, id TEXT NOT NULL, avatar TEXT NOT NULL,
-    color TEXT NOT NULL, bio TEXT NOT NULL DEFAULT '', created_at INTEGER, last_seen INTEGER
+    color TEXT NOT NULL, bio TEXT NOT NULL DEFAULT '', created_at INTEGER, last_seen INTEGER,
+    password_hash TEXT
   );
   CREATE TABLE IF NOT EXISTS posts (
     id TEXT PRIMARY KEY, author TEXT NOT NULL, image TEXT NOT NULL,
@@ -42,67 +44,98 @@ db.exec(`
 
 export const uid = () => crypto.randomBytes(8).toString('hex');
 export const now = () => Date.now();
+export const newSessionToken = () => crypto.randomBytes(18).toString('hex');
 
-function sampleImage(a: string, b: string, label: string): string {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="900" viewBox="0 0 900 900"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${a}"/><stop offset="100%" stop-color="${b}"/></linearGradient></defs><rect width="900" height="900" fill="url(#g)"/><circle cx="700" cy="220" r="180" fill="#fff" opacity="0.16"/><circle cx="180" cy="740" r="240" fill="#fff" opacity="0.12"/><text x="450" y="480" text-anchor="middle" font-family="Arial,sans-serif" font-size="92" font-weight="700" fill="#fff">${label}</text></svg>`;
-  return 'data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64');
+const hasPasswordColumn = (db.prepare('PRAGMA table_info(users)').all() as any[]).some(c => c.name === 'password_hash');
+if (!hasPasswordColumn) db.exec('ALTER TABLE users ADD COLUMN password_hash TEXT');
+const hasSecurityColumn = (db.prepare('PRAGMA table_info(users)').all() as any[]).some(c => c.name === 'security_answers');
+if (!hasSecurityColumn) db.exec('ALTER TABLE users ADD COLUMN security_answers TEXT');
+
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${hash}`;
 }
 
-const userCount = (db.prepare('SELECT COUNT(*) as c FROM users').get() as { c: number }).c;
-if (userCount === 0) {
-  const seeds: Array<[string, string, string, string]> = [
-    ['alex', '🦊', '#f58529', 'Photos, coffee & late night code ☕️'],
-    ['mia', '🌸', '#ff6b9d', 'Chasing sunsets and good music'],
-    ['kai', '⚡️', '#6c5ce7', 'Designer. Always online.']
-  ];
-  const insUser = db.prepare('INSERT INTO users VALUES (?, ?, ?, ?, ?, ?, ?)');
-  for (const [username, avatar, color, bio] of seeds) {
-    insUser.run(username, 'seed_' + username, avatar, color, bio, now() - 604800000, now());
-  }
-  const insFollow = db.prepare('INSERT INTO follows VALUES (?, ?)');
-  for (const a of ['alex', 'mia', 'kai']) for (const b of ['alex', 'mia', 'kai']) if (a !== b) insFollow.run(a, b);
+export function verifyPassword(password: string, stored: string): boolean {
+  const [salt, hash] = stored.split(':');
+  if (!salt || !hash) return false;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const expected = Buffer.from(hash, 'hex');
+  return derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
+}
 
-  const samples: Array<[string, string, string, number]> = [
-    ['alex', sampleImage('#f58529', '#dd2a7b', 'GOOD VIBES'), 'Golden hour never misses ✨', 3600000],
-    ['mia', sampleImage('#833ab4', '#0095f6', 'STAY CURIOUS'), 'Weekend mood. Drop a song recommendation 🎧', 7200000],
-    ['kai', sampleImage('#00b894', '#0984e3', 'BUILD SOMETHING'), 'Just shipped something new 🚀 Say hi in DMs!', 10800000]
-  ];
-  const insPost = db.prepare('INSERT INTO posts VALUES (?, ?, ?, ?, ?)');
-  const insLike = db.prepare('INSERT INTO likes VALUES (?, ?)');
-  const insComment = db.prepare('INSERT INTO comments VALUES (?, ?, ?, ?, ?)');
-  for (const [author, image, caption, ago] of samples) {
-    const id = uid();
-    const ts = now() - ago;
-    insPost.run(id, author, image, caption, ts);
-    insLike.run(id, author);
-    insLike.run(id, author === 'alex' ? 'mia' : 'alex');
-    insComment.run(uid(), id, author === 'alex' ? 'kai' : 'alex', 'Love this!! 🔥', ts + 60000);
-  }
-  db.prepare('INSERT INTO stories VALUES (?, ?, ?, ?, ?, ?)').run(
-    uid(), 'mia', sampleImage('#ff6b9d', '#f58529', 'HELLO!'), 'My story ✨', now() - 1800000, now() + 86400000
-  );
+export function hashSecurityAnswers(answers: string[]): string {
+  return JSON.stringify(answers.map(a => hashPassword(normalizeSecurityAnswer(a))));
+}
+
+function mapUser(row: any): User {
+  return {
+    username: row.username, id: row.id, avatar: row.avatar, color: row.color,
+    bio: row.bio, createdAt: row.created_at, lastSeen: row.last_seen,
+    hasPassword: !!row.password_hash, hasSecurity: !!row.security_answers
+  };
 }
 
 export function getUser(username: string): User | null {
   const row = db.prepare('SELECT * FROM users WHERE username = ?').get(username) as any;
-  return row ? {
-    username: row.username, id: row.id, avatar: row.avatar, color: row.color,
-    bio: row.bio, createdAt: row.created_at, lastSeen: row.last_seen
-  } : null;
+  return row ? mapUser(row) : null;
 }
 
 export function listUsers(): User[] {
-  return (db.prepare('SELECT * FROM users ORDER BY created_at').all() as any[]).map(r => ({
-    username: r.username, id: r.id, avatar: r.avatar, color: r.color,
-    bio: r.bio, createdAt: r.created_at, lastSeen: r.last_seen
-  }));
+  return (db.prepare('SELECT * FROM users ORDER BY created_at').all() as any[]).map(mapUser);
 }
 
-export function createOrGetUser(username: string, id: string, avatar: string, color: string): User | null {
-  const existing = getUser(username);
-  if (existing) return existing.id === id ? existing : null;
-  db.prepare('INSERT INTO users VALUES (?, ?, ?, ?, ?, ?, ?)').run(username, id, avatar, color, '', now(), now());
+function rotateSession(username: string): string {
+  const id = newSessionToken();
+  db.prepare('UPDATE users SET id = ?, last_seen = ? WHERE username = ?').run(id, now(), username);
+  return id;
+}
+
+export function signup(username: string, password: string, avatar: string, color: string, securityAnswers: string[]): User | null {
+  if (getUser(username)) return null;
+  const id = newSessionToken();
+  db.prepare('INSERT INTO users (username, id, avatar, color, bio, created_at, last_seen, password_hash, security_answers) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+    username, id, avatar, color, '', now(), now(), hashPassword(password), hashSecurityAnswers(securityAnswers)
+  );
   return getUser(username);
+}
+
+export function authenticate(username: string, password: string): { user: User; id: string } | null {
+  const row = db.prepare('SELECT * FROM users WHERE username = ?').get(username) as any;
+  if (!row || !row.password_hash || !verifyPassword(password, row.password_hash)) return null;
+  const id = rotateSession(username);
+  return { user: getUser(username)!, id };
+}
+
+export function setPassword(username: string, sessionId: string, password: string): { user: User; id: string } | null {
+  const row = db.prepare('SELECT * FROM users WHERE username = ?').get(username) as any;
+  if (!row || row.id !== sessionId || row.password_hash) return null;
+  db.prepare('UPDATE users SET password_hash = ? WHERE username = ?').run(hashPassword(password), username);
+  const id = rotateSession(username);
+  return { user: getUser(username)!, id };
+}
+
+export function resetPassword(username: string, password: string): { user: User; id: string } | null {
+  const row = db.prepare('SELECT * FROM users WHERE username = ?').get(username) as any;
+  if (!row) return null;
+  db.prepare('UPDATE users SET password_hash = ? WHERE username = ?').run(hashPassword(password), username);
+  const id = rotateSession(username);
+  return { user: getUser(username)!, id };
+}
+
+export function verifySecurityAnswers(username: string, answers: string[]): boolean {
+  const row = db.prepare('SELECT security_answers FROM users WHERE username = ?').get(username) as any;
+  if (!row || !row.security_answers) return false;
+  let stored: unknown;
+  try { stored = JSON.parse(row.security_answers); } catch { return false; }
+  if (!Array.isArray(stored) || stored.length !== SECURITY_QUESTIONS.length || answers.length !== stored.length) return false;
+  let ok = true;
+  for (let i = 0; i < stored.length; i++) {
+    const answer = typeof answers[i] === 'string' ? answers[i] : '';
+    if (typeof stored[i] !== 'string' || !verifyPassword(normalizeSecurityAnswer(answer), stored[i])) ok = false;
+  }
+  return ok;
 }
 
 export function updateUser(username: string, fields: { bio?: string; avatar?: string; color?: string }): User | null {
